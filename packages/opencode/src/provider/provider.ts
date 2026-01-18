@@ -43,7 +43,7 @@ export namespace Provider {
 
   /**
    * Normalizes a model ID for grouping across providers.
-   * Preserves version numbers but strips provider prefixes and date stamps.
+   * Preserves version numbers but strips provider prefixes, date stamps, and variant suffixes.
    */
   function normalizeModelName(modelID: string): string {
     let normalized = modelID.toLowerCase()
@@ -61,6 +61,12 @@ export namespace Provider {
     // Remove date stamps but keep version numbers
     normalized = normalized.replace(/-\d{8}$/, "")
     normalized = normalized.replace(/-v\d+:\d+$/, "")
+
+    // Remove variant suffixes (thinking, preview, etc.) to group same models together
+    // "claude-opus-4-5-thinking" -> "claude-opus-4-5"
+    // But keep version identifiers like "latest"
+    normalized = normalized.replace(/-thinking$/, "")
+    normalized = normalized.replace(/-preview$/, "")
 
     // Normalize dots to dashes (4.5 -> 4-5)
     normalized = normalized.replace(/\./g, "-")
