@@ -145,6 +145,18 @@ export type AuthOuathResult = { url: string; instructions: string } & (
     }
 )
 
+/**
+ * A provider with its models that plugins can modify
+ */
+export type ProviderWithModels = {
+  id: string
+  name: string
+  source: "env" | "config" | "custom" | "api"
+  env: string[]
+  options: Record<string, any>
+  models: Record<string, Model>
+}
+
 export interface Hooks {
   event?: (input: { event: Event }) => Promise<void>
   config?: (input: Config) => Promise<void>
@@ -152,6 +164,14 @@ export interface Hooks {
     [key: string]: ToolDefinition
   }
   auth?: AuthHook
+  /**
+   * Called after providers are loaded, allows plugins to add or modify providers.
+   * The output.providers object can be mutated to add new providers or modify existing ones.
+   */
+  "provider.list"?: (
+    input: { config: Config },
+    output: { providers: Record<string, ProviderWithModels> },
+  ) => Promise<void>
   /**
    * Called when a new message is received
    */
