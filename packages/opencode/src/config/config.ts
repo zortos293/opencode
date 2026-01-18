@@ -908,6 +908,12 @@ export namespace Config {
         .array(z.string())
         .optional()
         .describe("When set, ONLY these providers will be enabled. All other providers will be ignored"),
+      provider_priority: z
+        .array(z.string())
+        .optional()
+        .describe(
+          "Order of provider preference for combined models. Providers listed first will be tried first. Example: ['anthropic', 'github-copilot', 'openrouter']",
+        ),
       model: z.string().describe("Model to use in the format of provider/model, eg anthropic/claude-2").optional(),
       small_model: z
         .string()

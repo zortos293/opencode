@@ -41,6 +41,34 @@ import { ProviderTransform } from "./transform"
 export namespace Provider {
   const log = Log.create({ service: "provider" })
 
+  /**
+   * Normalizes a model ID for grouping across providers.
+   * Preserves version numbers but strips provider prefixes and date stamps.
+   */
+  function normalizeModelName(modelID: string): string {
+    let normalized = modelID.toLowerCase()
+
+    // Remove provider-specific prefixes
+    normalized = normalized
+      .replace(/^(us|eu|ap|apac|jp|au|global)\./, "")
+      .replace(/^anthropic\./, "")
+      .replace(/^openai\//, "")
+      .replace(/^anthropic\//, "")
+      .replace(/^google\//, "")
+      .replace(/^meta-llama\//, "")
+      .replace(/^mistralai\//, "")
+
+    // Remove date stamps but keep version numbers
+    normalized = normalized.replace(/-\d{8}$/, "")
+    normalized = normalized.replace(/-v\d+:\d+$/, "")
+
+    // Normalize dots to dashes (4.5 -> 4-5)
+    normalized = normalized.replace(/\./g, "-")
+    normalized = normalized.replace(/--+/g, "-").replace(/-$/, "")
+
+    return normalized
+  }
+
   const BUNDLED_PROVIDERS: Record<string, (options: any) => SDK> = {
     "@ai-sdk/amazon-bedrock": createAmazonBedrock,
     "@ai-sdk/anthropic": createAnthropic,
@@ -943,6 +971,73 @@ export namespace Provider {
       }
 
       log.info("found", { providerID })
+    }
+
+    // Auto-generate combined models for models that exist across multiple providers
+    const modelsByName: Record<string, { providerID: string; model: Model }[]> = {}
+
+    for (const [providerID, provider] of Object.entries(providers)) {
+      for (const [modelID, model] of Object.entries(provider.models)) {
+        const normalizedName = normalizeModelName(modelID)
+        if (!modelsByName[normalizedName]) {
+          modelsByName[normalizedName] = []
+        }
+        modelsByName[normalizedName].push({ providerID, model })
+      }
+    }
+
+    const combinedModels: Record<string, Model> = {}
+    const providerPriority = config.provider_priority ?? []
+
+    for (const [normalizedName, providerModels] of Object.entries(modelsByName)) {
+      if (providerModels.length < 2) continue
+
+      const sorted = providerModels.sort((a, b) => {
+        const indexA = providerPriority.indexOf(a.providerID)
+        const indexB = providerPriority.indexOf(b.providerID)
+        if (indexA !== -1 && indexB !== -1) return indexA - indexB
+        if (indexA !== -1) return -1
+        if (indexB !== -1) return 1
+        return a.providerID.localeCompare(b.providerID)
+      })
+
+      const baseModel = sorted[0].model
+      const modelList = sorted.map((p) => `${p.providerID}/${p.model.id}`)
+
+      combinedModels[normalizedName] = {
+        ...baseModel,
+        id: normalizedName,
+        providerID: "combined",
+        name: `${baseModel.name} (${sorted.length} providers)`,
+        api: {
+          ...baseModel.api,
+          id: normalizedName,
+        },
+        options: {
+          ...baseModel.options,
+          combined: {
+            models: modelList,
+            strategy: "on_error",
+            max_attempts: 3,
+          },
+        },
+      }
+
+      log.info("auto-created combined model", {
+        name: normalizedName,
+        providers: sorted.map((p) => p.providerID),
+      })
+    }
+
+    if (Object.keys(combinedModels).length > 0) {
+      providers["combined"] = {
+        id: "combined",
+        name: "Combined Models",
+        source: "config",
+        env: [],
+        options: {},
+        models: combinedModels,
+      }
     }
 
     return {

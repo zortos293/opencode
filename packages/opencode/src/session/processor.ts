@@ -9,12 +9,13 @@ import { Bus } from "@/bus"
 import { SessionRetry } from "./retry"
 import { SessionStatus } from "./status"
 import { Plugin } from "@/plugin"
-import type { Provider } from "@/provider/provider"
+import { Provider } from "@/provider/provider"
 import { LLM } from "./llm"
 import { Config } from "@/config/config"
 import { SessionCompaction } from "./compaction"
 import { PermissionNext } from "@/permission/next"
 import { Question } from "@/question"
+import { SessionFallback } from "./fallback"
 
 export namespace SessionProcessor {
   const DOOM_LOOP_THRESHOLD = 3
@@ -34,10 +35,15 @@ export namespace SessionProcessor {
     let blocked = false
     let attempt = 0
     let needsCompaction = false
+    let fallbackState: SessionFallback.FallbackState | undefined
+    let currentModel = input.model
 
     const result = {
       get message() {
         return input.assistantMessage
+      },
+      get currentModel() {
+        return currentModel
       },
       partFromToolCall(toolCallID: string) {
         return toolcalls[toolCallID]
@@ -45,7 +51,22 @@ export namespace SessionProcessor {
       async process(streamInput: LLM.StreamInput) {
         log.info("process")
         needsCompaction = false
-        const shouldBreak = (await Config.get()).experimental?.continue_loop_on_deny !== true
+        const config = await Config.get()
+        const shouldBreak = config.experimental?.continue_loop_on_deny !== true
+
+        // Initialize fallback state (handles combined models automatically)
+        if (!fallbackState) {
+          fallbackState = await SessionFallback.createState(input.model)
+          currentModel = fallbackState.currentModel
+          streamInput = { ...streamInput, model: currentModel }
+
+          // Update message to show the actual provider being used (for combined models)
+          if (SessionFallback.isCombinedModel(input.model)) {
+            input.assistantMessage.modelID = currentModel.id
+            input.assistantMessage.providerID = currentModel.providerID
+            await Session.updateMessage(input.assistantMessage)
+          }
+        }
         while (true) {
           try {
             let currentText: MessageV2.TextPart | undefined
@@ -235,10 +256,11 @@ export namespace SessionProcessor {
 
                 case "finish-step":
                   const usage = Session.getUsage({
-                    model: input.model,
+                    model: currentModel,
                     usage: value.usage,
                     metadata: value.providerMetadata,
                   })
+
                   input.assistantMessage.finish = value.finishReason
                   input.assistantMessage.cost += usage.cost
                   input.assistantMessage.tokens = usage.tokens
@@ -341,10 +363,45 @@ export namespace SessionProcessor {
               error: e,
               stack: JSON.stringify(e.stack),
             })
-            const error = MessageV2.fromError(e, { providerID: input.model.providerID })
+            const error = MessageV2.fromError(e, { providerID: currentModel.providerID })
             const retry = SessionRetry.retryable(error)
-            if (retry !== undefined) {
+
+            if (retry !== undefined && fallbackState) {
               attempt++
+              fallbackState.attemptsOnCurrentModel++
+
+              // Check if we should try a fallback model instead of continuing to retry
+              const fallbackResult = await SessionFallback.handleFailure(fallbackState, error)
+
+              if (fallbackResult) {
+                // Switch to fallback model
+                currentModel = fallbackResult.model
+                fallbackState = fallbackResult.state
+                streamInput = { ...streamInput, model: currentModel }
+                attempt = 0 // Reset retry attempts for new model
+
+                // Update message to show the new provider being used
+                input.assistantMessage.modelID = currentModel.id
+                input.assistantMessage.providerID = currentModel.providerID
+                await Session.updateMessage(input.assistantMessage)
+
+                SessionStatus.set(input.sessionID, {
+                  type: "retry",
+                  attempt: 0,
+                  message: `Switching to fallback: ${currentModel.providerID}/${currentModel.id}`,
+                  next: Date.now() + 1000,
+                })
+
+                log.info("switched to fallback model", {
+                  model: `${currentModel.providerID}/${currentModel.id}`,
+                  fallbackIndex: fallbackState.fallbackIndex,
+                })
+
+                await SessionRetry.sleep(1000, input.abort).catch(() => {})
+                continue
+              }
+
+              // No fallback available, continue with normal retry
               const delay = SessionRetry.delay(attempt, error.name === "APIError" ? error : undefined)
               SessionStatus.set(input.sessionID, {
                 type: "retry",
@@ -355,6 +412,7 @@ export namespace SessionProcessor {
               await SessionRetry.sleep(delay, input.abort).catch(() => {})
               continue
             }
+
             input.assistantMessage.error = error
             Bus.publish(Session.Event.Error, {
               sessionID: input.assistantMessage.sessionID,
