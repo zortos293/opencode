@@ -57,6 +57,7 @@ export namespace Provider {
       .replace(/^google\//, "")
       .replace(/^meta-llama\//, "")
       .replace(/^mistralai\//, "")
+      .replace(/^antigravity-/, "") // Remove antigravity prefix from Google Antigravity models
 
     // Remove date stamps but keep version numbers
     normalized = normalized.replace(/-\d{8}$/, "")
@@ -67,6 +68,10 @@ export namespace Provider {
     // But keep version identifiers like "latest"
     normalized = normalized.replace(/-thinking$/, "")
     normalized = normalized.replace(/-preview$/, "")
+
+    // Remove "latest" suffix since it's the default version
+    // "claude-sonnet-4-5-latest" -> "claude-sonnet-4-5"
+    normalized = normalized.replace(/-latest$/, "")
 
     // Normalize dots to dashes (4.5 -> 4-5)
     normalized = normalized.replace(/\./g, "-")
